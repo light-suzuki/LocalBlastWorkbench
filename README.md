@@ -12,6 +12,12 @@ This is a source-level focused distribution of
 Unrelated top-level UI panels are removed; this is not the full application with
 hidden tabs.
 
+## ヒットのどの部分が一致したかを確かめる / Inspecting what a BLAST hit actually covers
+
+使ったローカルDBを選び、BLAST-ORでアラインメントとミスマッチを調べられます。特定領域だけがよく似た配列では、ヒットの順位に加えて、一致がクエリのどこまで続くかを確認してください。ヒットだけから同一遺伝子や同一機能とは決まりません。
+
+Select your local database and inspect alignments and mismatches in BLAST-OR. For a strong local match, check which part of the query aligns before interpreting the gene identity or function.
+
 ## Features / 機能
 
 - Search nucleotide or protein databases registered by the user
