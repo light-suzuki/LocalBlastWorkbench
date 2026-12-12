@@ -19,6 +19,7 @@ import { bioapiClient } from "../api/bioapiClient";
 import type { BlastHit, BlastResponse, NCBITarget } from "../types/blast";
 import type { BlastLiftoverResult } from "../types/convert";
 import { downloadFasta, downloadMarkdown, openPrintViewForMarkdown } from "../utils/exportReport";
+import { useLanguage } from "../utils/language";
 import { useWorkbench } from "../utils/workbenchContext";
 import { pollJobUntilDone } from "../utils/jobPolling";
 import { JobProgressCard } from "./JobProgressCard";
@@ -85,6 +86,8 @@ const toFasta = (header: string, seq: string): string => {
 
 // BLAST 実行 + ヒットのシンプルトラック表示
 export const BlastPanel: React.FC = () => {
+  const [language] = useLanguage();
+  const ja = language === "ja";
   const { showToast } = useToast();
   const { options: localDbOptions } = useLocalBlastDbOptions();
   const localDbOptionsWithVirtual = useMemo(
@@ -1639,27 +1642,32 @@ export const BlastPanel: React.FC = () => {
 
   return (
     <section className="seq-result-block">
-      <h2 className="panel-title">BLAST 検索（local）</h2>
-      <p className="panel-hint">
-        ユーザーが用意した makeblastdb パスを選択または手動入力して、ローカル BLAST+ で検索します。
-      </p>
-      <div className="blast-grid">
+      <h2 className="panel-title">{ja ? "ローカル BLAST 検索" : "Local BLAST search"}</h2>
+      <div className="blast-grid blast-workspace">
         <div className="blast-controls">
-          <label className="seq-label">
-            クエリ配列（DNA）:
+          <label className="blast-query">
+            <span className="blast-heading">
+              {ja ? "クエリ配列" : "Query sequence"}
+              <span className="seq-hint">DNA</span>
+            </span>
             <textarea
               className="seq-textarea"
-              rows={5}
-              placeholder="例: ATGCGT..."
+              rows={9}
+              spellCheck={false}
+              autoCapitalize="off"
+              placeholder={ja ? "ここに DNA 配列を貼り付け" : "Paste a DNA sequence here"}
               value={sequence}
               onChange={(e) => setSequence(e.target.value)}
             />
           </label>
 
           {useLocal && (
-            <div className="seq-label">
+            <section className="blast-databases">
+              <h3 className="blast-heading">
+                {ja ? "検索先のデータベース" : "Target databases"}
+                <span className="seq-hint">{ja ? "複数選択可" : "Select one or more"}</span>
+              </h3>
               <div className="blast-backend-row checklist-grid">
-                <span>ローカル DB（複数選択可）:</span>
                 {localDbOptionsWithVirtual.map((opt) => (
                   <label key={opt.value}>
                     <input
@@ -1675,36 +1683,30 @@ export const BlastPanel: React.FC = () => {
                 <input
                   type="text"
                   className="seq-input"
-                  placeholder="追加の makeblastdb prefix (任意)"
+                  aria-label={ja ? "追加のデータベース" : "Additional database"}
+                  placeholder={ja ? "追加の makeblastdb prefix（任意）" : "Additional makeblastdb prefix (optional)"}
                   value={customLocalDb}
                   onChange={(e) => setCustomLocalDb(e.target.value)}
                 />
               </div>
-              <div className="primer-row" style={{ alignItems: "center", gap: "0.75rem", flexWrap: "wrap" }}>
-                <span className="tag-label">ローカルモード</span>
-                <span className="seq-hint">CPU（通常）</span>
-              </div>
-              <div className="tag-row">
-                <span className="tag-label">選択中</span>
-                <code className="tag-db">
-                  {localDbViews.length ? localDbViews.map((v) => v.label).join(", ") : "-"}
-                </code>
-              </div>
-              <span className="seq-hint">
-                BLAST DB base: {DEFAULT_BLAST_DB_BASE} ／ num_threads:{" "}
-                {blastNumThreads != null ? blastNumThreads : "自動 (CPU に応じて最大24、複数DBは自動で割り当て)"}
-              </span>
               {wantsqueryTorefView ? (
                 <span className="seq-hint">
                   {query_TO_ref_VIRTUAL_DB_LABEL} は UserDB_query のヒットを ref 座標へ BLAST で対応づけて表示する仮想DBです（検索自体は UserDB_query を使います）。
                 </span>
               ) : null}
-            </div>
+            </section>
           )}
 
-          <details className="ui-details">
+          <details className="ui-details blast-settings">
             <summary>詳細設定（BLAST パラメータ）</summary>
             <div className="ui-details-body">
+              {useLocal && (
+                <div className="seq-hint">
+                  <div>{ja ? "選択中" : "Selected"}: <code>{localDbViews.map((v) => v.label).join(", ") || "-"}</code></div>
+                  <div>BLAST DB base: <code>{DEFAULT_BLAST_DB_BASE}</code></div>
+                  <div>num_threads: {blastNumThreads ?? (ja ? "自動（CPU に応じて最大24、複数DBは自動で割り当て）" : "Auto (up to 24, shared across databases)")}</div>
+                </div>
+              )}
               <div className="primer-row" style={{ alignItems: "center", gap: "0.5rem", flexWrap: "wrap" }}>
                 <span className="tag-label">プリセット</span>
                 <button
@@ -1838,14 +1840,12 @@ export const BlastPanel: React.FC = () => {
             </div>
           </details>
 
-          <button
-            type="button"
-            className="seq-button"
-            onClick={handleRunBlast}
-            disabled={loading}
-          >
-            {loading ? "BLAST 実行中..." : "BLAST を実行する"}
-          </button>
+          <div className="blast-action">
+            <span className="seq-hint">{ja ? "ローカル実行" : "Local"} · CPU</span>
+            <button type="button" className="seq-button" onClick={handleRunBlast} disabled={loading}>
+              {loading ? "BLAST 実行中..." : "BLAST を実行する"}
+            </button>
+          </div>
 
           {(localJobId || localJobInfo) && (
             <div style={{ marginTop: "0.6rem" }}>
@@ -1863,7 +1863,8 @@ export const BlastPanel: React.FC = () => {
         </div>
 
         <div className="blast-results">
-          <div className="primer-row" style={{ marginBottom: "0.4rem", alignItems: "center" }}>
+          <div className="primer-row blast-results-header">
+            <h3>{ja ? "検索結果" : "Results"}</h3>
             {wantsqueryTorefView ? (
               <span className="seq-hint">
                 {query_TO_ref_VIRTUAL_DB_LABEL}:{" "}
@@ -1915,11 +1916,13 @@ export const BlastPanel: React.FC = () => {
           {queryTorefError && <p className="seq-error">エラー: {queryTorefError}</p>}
           {queryTorefXlsxError && <p className="seq-error">エラー: {queryTorefXlsxError}</p>}
           {ensemblExportError && <p className="seq-error">エラー: {ensemblExportError}</p>}
-          <p className="blast-summary">
-            クエリ長: {queryLength || "-"} bp ／ local:{" "}
-            {localResult?.num_hits ?? 0}
-            {useLocal ? ` (${localMode === "gpu" ? "GPU" : "CPU"})` : ""}
-          </p>
+          {(localResult || ncbiResult || ensemblResult) && (
+            <p className="blast-summary">
+              クエリ長: {queryLength || "-"} bp ／ local:{" "}
+              {localResult?.num_hits ?? 0}
+              {useLocal ? ` (${localMode === "gpu" ? "GPU" : "CPU"})` : ""}
+            </p>
+          )}
           {(localResult?.hits?.length ||
             ncbiResult?.hits?.length ||
             ensemblResult?.hits?.length) &&
@@ -2024,8 +2027,8 @@ export const BlastPanel: React.FC = () => {
 
 
           {!localResult && !ncbiResult && !ensemblResult && !loading && !error && (
-            <p className="seq-hint">
-              クエリ配列と BLAST データベースのパスを入力し、「BLAST を実行する」を押すとここに結果が表示されます。
+            <p className="seq-hint blast-empty">
+              {ja ? "検索を実行すると、ここにヒット一覧とアラインメントが表示されます。" : "Run a search to see hits and alignments here."}
             </p>
           )}
         </div>

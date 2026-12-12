@@ -70,7 +70,7 @@ export const BackendHealthPill: React.FC = () => {
   const title = lastCheckedAt ? `last checked: ${formatTs(lastCheckedAt)}` : "checking...";
 
   return (
-    <a className="hero-pill hero-pill-link" href={docsUrl} target="_blank" rel="noreferrer" title={`${title} / click to open docs`}>
+    <a className="hero-pill hero-pill-link" href={docsUrl} target="_blank" rel="noreferrer" aria-label={text} title={`${text} — ${title} / click to open docs`}>
       <span className="status-dot" style={{ background: color }} />
       {text}
     </a>
