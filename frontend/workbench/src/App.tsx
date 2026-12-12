@@ -10,7 +10,7 @@ import { focusedTabs, productName } from "./focusedTabs";
 type TabId = (typeof focusedTabs)[number]["id"];
 
 const paths = {
-  rail: "M3 4h18v16H3z M9 4v16",
+  rail: "M5 10l7-7 7 7M5 20l7-7 7 7",
   print: "M6 9V3h12v6M6 17H3V9h18v8h-3M6 14h12v7H6z M17 11.5h1",
   language: "M2 6h12M8 3v3m3 0Q9 14 3 17M5 9q2 4 6 6m1 6 5-13 5 13m-8-4h6",
   search: "M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0Zm-2 5 6 6",
@@ -63,16 +63,10 @@ export const App: React.FC = () => {
         <header className={`app-hero ${heroCollapsed ? "is-collapsed" : ""}`}>
           <div className="brand">
             <svg className="mark" viewBox="0 0 36 36" aria-hidden="true">
-              <rect width="36" height="36" rx="9" fill="#103c42" />
-              <path d="M9 11h12m-6 14h12" stroke="#68e2bd" strokeWidth="3.5" />
-              <path d="M24 11h4M8 25h4m-2-7h16" stroke="white" strokeWidth="3.5" />
+              <path fill="#82bcff" d="M0 6h23v5H0zm13 19h23v5H13z" />
+              <path fill="#fff" d="M27 6h9v5h-9zM0 25h9v5H0zm5-9.5h26v5H5z" />
             </svg>
             <h1>{productName.replace(" Workbench", "")}<span>Workbench</span></h1>
-            <button type="button" className="rail-toggle" aria-expanded={!heroCollapsed}
-              title={text(heroCollapsed ? "メニューを展開" : "メニューを折りたたむ", heroCollapsed ? "Expand menu" : "Collapse menu")}
-              onClick={() => setHeroCollapsed((value) => !value)}>
-              <Icon name="rail" />
-            </button>
           </div>
           <nav className="tab-nav" aria-label={text("解析ツール", "Analysis tools")}>
             {focusedTabs.map((tab) => (
@@ -87,13 +81,18 @@ export const App: React.FC = () => {
             ))}
           </nav>
           <div className="hero-meta">
+            <BackendHealthPill />
             <button type="button" title={text("印刷 / PDF保存", "Print / Save PDF")} onClick={() => window.print()}>
               <Icon name="print" /><span>{text("印刷 / PDF保存", "Print / Save PDF")}</span>
             </button>
             <button type="button" title={language === "en" ? "日本語" : "English"} onClick={() => setLanguage(language === "en" ? "ja" : "en")}>
               <Icon name="language" /><span>{language === "en" ? "日本語" : "English"}</span>
             </button>
-            <BackendHealthPill />
+            <button type="button" className="rail-toggle" aria-expanded={!heroCollapsed}
+              title={text(heroCollapsed ? "ヘッダーを展開" : "ヘッダーを折りたたむ", heroCollapsed ? "Expand header" : "Collapse header")}
+              onClick={() => setHeroCollapsed((value) => !value)}>
+              <Icon name="rail" />
+            </button>
           </div>
         </header>
         <main className="app-main">
