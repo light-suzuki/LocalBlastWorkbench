@@ -14,6 +14,7 @@ import logging
 import os
 import subprocess
 import tempfile
+from bisect import bisect_right
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
@@ -226,6 +227,84 @@ def _is_contiguous_mapping(a_to_b: list[Optional[int]], a_start: int, length: in
     return True
 
 
+# megablast の既定に合わせた列ごとの得点（一致 +1、不一致 -2、ギャップ 1 塩基 -2.5）
+_HSP_MATCH = 1.0
+_HSP_MISMATCH = -2.0
+_HSP_GAP = -2.5
+
+
+class _AlignedHsp:
+    """順方向 HSP の対応塩基（1-based）と、各対応位置から末尾までの得点。"""
+
+    __slots__ = ("q", "s", "tail_score", "max_score")
+
+    def __init__(self, qstart: int, sstart: int, qseq: str, sseq: str) -> None:
+        self.q: list[int] = []
+        self.s: list[int] = []
+        cumulative: list[float] = []  # 各対応位置の直前までの得点
+        total = 0.0
+        qpos, spos = qstart, sstart
+        for cq, cs in zip(qseq.upper(), sseq.upper(), strict=False):
+            if cq != "-" and cs != "-":
+                self.q.append(qpos)
+                self.s.append(spos)
+                cumulative.append(total)
+                total += _HSP_MATCH if cq == cs else _HSP_MISMATCH
+            else:
+                total += _HSP_GAP
+            qpos += cq != "-"
+            spos += cs != "-"
+        self.tail_score = [total - before for before in cumulative]
+        self.max_score = max(self.tail_score, default=0.0)
+
+    def first_after(self, qend: int, send: int) -> int:
+        """query と subject の両方で (qend, send) より後ろになる最初の対応位置。"""
+        return max(bisect_right(self.q, qend), bisect_right(self.s, send))
+
+
+def _best_colinear_chain(hsps: list[_AlignedHsp]) -> list[tuple[_AlignedHsp, int]]:
+    """
+    query と subject の両方で前から後ろへ並ぶ HSP の組のうち、合計得点が最大のものを返す。
+
+    反復配列があると、本来の対応に加えて別コピーへの HSP も出る。別コピーへの対応は
+    前後の配列と並びが矛盾するので、合計得点が最大の並びには残らない。
+    隣り合う HSP が重なる場合は、後ろの HSP の重なり部分を除いて数える。
+
+    戻り値は (HSP, 使い始める対応位置の index) のリスト。
+    """
+    # 同点なら単独で得点の高い HSP を優先するため、開始位置が同じものは得点順に見る
+    ordered = sorted(
+        (h for h in hsps if h.q),
+        key=lambda h: (h.q[0], h.s[0], -h.tail_score[0]),
+    )
+    best: list[tuple[float, int, int]] = []  # (合計得点, 直前の HSP の index, 使い始める位置)
+    for i, hsp in enumerate(ordered):
+        chosen = (hsp.tail_score[0], -1, 0)
+        for j in range(i):
+            prev = ordered[j]
+            # この HSP から得られる最大の得点を足しても超えないなら、重なりを調べない
+            if best[j][0] + hsp.max_score <= chosen[0]:
+                continue
+            k = hsp.first_after(prev.q[-1], prev.s[-1])
+            if k >= len(hsp.q) or hsp.tail_score[k] <= 0:
+                continue
+            score = best[j][0] + hsp.tail_score[k]
+            if score > chosen[0]:
+                chosen = (score, j, k)
+        best.append(chosen)
+
+    if not best:
+        return []
+    i = max(range(len(best)), key=lambda x: best[x][0])
+    chain: list[tuple[_AlignedHsp, int]] = []
+    while i >= 0:
+        _score, previous, first = best[i]
+        chain.append((ordered[i], first))
+        i = previous
+    chain.reverse()
+    return chain
+
+
 def _blast_align_map(query: str, subject: str) -> tuple[list[Optional[int]], float]:
     """
     blastn の gapped alignment を使って、query(参照)→subject(比較) の位置マップを作る。
@@ -233,6 +312,8 @@ def _blast_align_map(query: str, subject: str) -> tuple[list[Optional[int]], flo
     戻り値:
     - a_to_b: len(query) 要素。i(1-based) の対応先 subject 位置(1-based) or None
     - coverage: 対応が取れた塩基割合
+
+    HSP は _best_colinear_chain で選ぶ。選ばれなかった領域は、反復の別コピーで埋めずに None のまま残す。
     """
     q = normalize_sequence(query)
     s = normalize_sequence(subject)
@@ -273,42 +354,27 @@ def _blast_align_map(query: str, subject: str) -> tuple[list[Optional[int]], flo
                 % (proc.returncode, proc.stderr)
             )
 
-    hsps: list[tuple[int, int, int, int, str, str]] = []
+    hsps: list[_AlignedHsp] = []
     for line in proc.stdout.splitlines():
         if not line.strip():
             continue
         parts = line.split("\t")
         if len(parts) != 8:
             continue
-        qstart, qend, sstart, send = (int(parts[0]), int(parts[1]), int(parts[2]), int(parts[3]))
-        qseq, sseq = parts[6], parts[7]
-        hsps.append((qstart, qend, sstart, send, qseq, sseq))
+        qstart, sstart, send = int(parts[0]), int(parts[2]), int(parts[3])
+        # subject は参照と同じ向きにそろえてあるので、逆向きの HSP は逆位か逆向きの反復。
+        # 産物の両端やプライマー結合部の対応には使えない。
+        if sstart > send:
+            continue
+        hsps.append(_AlignedHsp(qstart, sstart, parts[6], parts[7]))
 
-    if not hsps:
-        return ([None] * len(q), 0.0)
-
-    hsps.sort(key=lambda x: (x[0], x[1]))
     a_to_b: list[Optional[int]] = [None] * len(q)
     mapped = 0
-
-    for qstart, qend, sstart, send, qseq, sseq in hsps:
-        qpos = qstart
-        spos = sstart
-        step = 1 if sstart <= send else -1
-        for cq, cs in zip(qseq, sseq, strict=False):
-            if cq != "-" and cs != "-":
-                if 1 <= qpos <= len(a_to_b) and a_to_b[qpos - 1] is None:
-                    a_to_b[qpos - 1] = spos
-                    mapped += 1
-                qpos += 1
-                spos += step
-            elif cq != "-" and cs == "-":
-                qpos += 1
-            elif cq == "-" and cs != "-":
-                spos += step
-            else:
-                # gap-gap は通常出ない
-                continue
+    for hsp, first in _best_colinear_chain(hsps):
+        for qpos, spos in zip(hsp.q[first:], hsp.s[first:], strict=True):
+            if 1 <= qpos <= len(a_to_b):
+                a_to_b[qpos - 1] = spos
+                mapped += 1
 
     coverage = mapped / len(q) if q else 0.0
     return a_to_b, coverage
@@ -338,6 +404,13 @@ def _count_mismatches_in_range(
             if first_a_pos is None:
                 first_a_pos = a_pos
     return mismatch, first_a_pos
+
+
+def _differs_only_by_ambiguity(seq_a: str, seq_b: str) -> bool:
+    """同じ長さで、A/C/G/T 同士の違いが 1 つも無ければ True。"""
+    if len(seq_a) != len(seq_b):
+        return False
+    return all(x == y or x not in "ACGT" or y not in "ACGT" for x, y in zip(seq_a, seq_b, strict=True))
 
 
 def _blast_hits_to_amplicons(
@@ -923,8 +996,9 @@ def design_caps_markers(
             amp_start,
             amp_end,
         )
-        # mismatch 0 でも、indel によって CAPS になるケースがあるため length 差は許容する
-        if mismatch_count <= 0 and len(product_a) == len(product_b):
+        # mismatch_count は対応が取れた塩基だけを数える。0 でも、indel や対応の取れない領域
+        # （逆位など）の違いで CAPS になりうるので、産物どうしも比べる
+        if mismatch_count <= 0 and _differs_only_by_ambiguity(product_a, product_b):
             continue
 
         # digest pattern
