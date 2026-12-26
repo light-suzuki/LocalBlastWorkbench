@@ -4,9 +4,7 @@
 ローカル単体利用前提（認証なし）なので、パス取り扱いなどは最低限の安全策のみ入れる。
 """
 
-import logging
 import re
-import shutil
 import time
 from pathlib import Path
 from urllib.parse import urlparse
@@ -15,12 +13,8 @@ from fastapi import APIRouter, HTTPException
 
 from ..models.schemas import DbRegistryItem, DbDownloadRequest, JobCreateResponse, DbIndexRequest
 from ..services import db_service, job_service
-from ..core.paths import blast_databases_dir
 
 router = APIRouter(prefix="/admin/dbs", tags=["db_manager"])
-
-
-logger = logging.getLogger(__name__)
 
 
 def sanitize_id(name: str) -> str:
@@ -57,7 +51,7 @@ async def download_db(request: DbDownloadRequest) -> JobCreateResponse:
         raise HTTPException(status_code=400, detail="URL のホスト名が不正です。")
 
     base_id = sanitize_id(request.name)
-    if not base_id:
+    if not base_id or base_id == ".":
         base_id = "downloaded_db"
 
     # Duplicate ID: append timestamp
@@ -85,31 +79,16 @@ async def delete_db(db_id: str):
     """
     DBを削除する（ファイルとレジストリ）。
     """
-    items = db_service.load_registry()
-    target = next((x for x in items if x.id == db_id), None)
-
-    if not target:
-        raise HTTPException(status_code=404, detail="DB not found in registry")
-
-    base_dir = blast_databases_dir()
-
     # Security check: db_id shouldn't contain path traversal
     if not db_id or Path(db_id).name != db_id or "/" in db_id or "\\" in db_id or ".." in db_id:
         raise HTTPException(status_code=400, detail="Invalid DB ID")
 
-    # Delete related files
-    count = 0
-    for p in base_dir.glob(f"{db_id}.*"):
-        try:
-            if p.is_file():
-                p.unlink()
-            elif p.is_dir():
-                shutil.rmtree(p)
-            count += 1
-        except Exception as exc:  # noqa: BLE001 - best-effort cleanup
-            logger.warning("Failed to delete %s: %s", p, exc)
-
-    db_service.remove_from_registry(db_id)
+    try:
+        count = db_service.delete_registered_db(db_id)
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail="DB deletion incomplete. Check file access and retry.") from exc
+    if count is None:
+        raise HTTPException(status_code=404, detail="DB not found in registry")
     return {"status": "deleted", "files_removed": count}
 
 

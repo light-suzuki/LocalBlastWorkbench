@@ -61,14 +61,16 @@ Stop:
 Store data outside the cloned repository:
 
 ```bash
-mkdir -p ~/sequence-workbench-data/blastdb
+mkdir -p ~/.sequence_workbench/blast_databases
 makeblastdb -in ~/sequence-workbench-data/my_genome.fa -dbtype nucl \
-  -out ~/sequence-workbench-data/blastdb/my_genome
+  -out ~/.sequence_workbench/blast_databases/my_genome
 ```
 
-Register `/home/<your-wsl-user>/sequence-workbench-data/blastdb/my_genome`.
-Use the `-out` prefix, not an individual index file. Data and indexes are not
-included in this repository.
+Reload the app and select `my_genome`. To use another index directory, set
+`BLAST_DATABASES_DIR` in `.env.wsl` and restart the backend.
+
+WSLの既定フォルダに索引を作成し、画面を再読み込みします。
+別の場所を使う場合は、`.env.wsl` の `BLAST_DATABASES_DIR` に索引のあるフォルダを指定して再起動します。
 
 ## Optional paths / 任意設定
 
@@ -95,18 +97,16 @@ Invoke-RestMethod http://127.0.0.1:8000/health
 - Startup logs: `.runtime\backend.error.log`, `proxy.error.log`, and `frontend.error.log`
 - Primer3: run `wsl which primer3_core`
 - BLAST+: run `wsl which blastn`
-- Missing DB: register the WSL `makeblastdb -out` prefix
+- Missing DB: check the WSL index directory and `BLAST_DATABASES_DIR`, then reload the app
 - Port conflict: stop the exact process using 5173 or 8000
 - Do not install or configure Windows-native Primer3
 
 ## Clean removal / 完全削除
 
-Run `stop_windows.ps1`, then delete the clone. To also remove the shared test
-environment and example data:
-
-```powershell
-wsl -d Ubuntu -- bash -lc "rm -rf ~/.sequence_workbench/venvs/bioapi ~/sequence-workbench-data"
-```
+Run `stop_windows.ps1`, then delete the clone. The WSL environment in
+`~/.sequence_workbench/venvs/bioapi` and local database files may be shared by
+other Workbench installations. Check their use and back up research data before
+removing any of those files.
 
 No user genome, accession, sequence, private path, credential, or result is
 bundled. The app does not delete user data automatically.

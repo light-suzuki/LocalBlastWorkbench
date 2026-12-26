@@ -1,0 +1,142 @@
+import asyncio
+import gzip
+from pathlib import Path
+from subprocess import CompletedProcess
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.main import create_app
+from app.services import blast_service as blast
+from app.services import db_service as db
+from app.services.job_service import Job
+
+
+@pytest.fixture
+def client(tmp_path, monkeypatch):
+    monkeypatch.setenv("BLAST_DATABASES_DIR", str(tmp_path))
+    return TestClient(create_app())
+
+
+def test_database_directory_accepts_old_wsl_settings_and_prefers_explicit_override(tmp_path, monkeypatch):
+    monkeypatch.delenv("BLAST_DATABASES_DIR", raising=False)
+    monkeypatch.setenv("BLASTDB_DIR", str(tmp_path / "legacy"))
+    assert blast.normalize_db_prefix("sample.v2") == str(tmp_path / "legacy" / "sample.v2")
+    monkeypatch.setenv("BLAST_DATABASES_DIR", str(tmp_path / "current"))
+    assert blast.normalize_db_prefix("sample.v2") == str(tmp_path / "current" / "sample.v2")
+
+
+def test_versioned_prefix_uses_its_own_indexes_and_sidecars(client, tmp_path):
+    prefix = tmp_path / "sample.v2"
+    for filename in ("sample.psq", "sample.00.idx", "sample.v2.nsq", "sample.v2.gff3", "sample.v2.fasta"):
+        (tmp_path / filename).touch()
+    assert blast._db_exists(prefix)
+    assert not blast._db_exists(prefix, db_type="prot")
+    assert blast.infer_db_type(str(prefix)) == "nucl"
+    assert blast.infer_db_type(str(tmp_path / "sample.v3")) == "unknown"
+    assert not blast._has_megablast_index(prefix)
+    assert blast._db_fingerprint(prefix).startswith("sample.v2.nsq:")
+    assert blast.guess_db_gff_path(str(prefix)) == tmp_path / "sample.v2.gff3"
+    rows = client.get("/blast/local_dbs?db_type=all").json()
+    assert {r["label"]: (r["has_fasta"], r["has_annotation"]) for r in rows} == {
+        "sample": (False, False), "sample.v2": (True, True)
+    }
+
+
+def test_fallback_cannot_read_another_assembly(client, tmp_path, monkeypatch):
+    for name, bases in (("sample", "AAAA"), ("sample.v2", "TTTT")):
+        (tmp_path / f"{name}.nsq").touch()
+        (tmp_path / f"{name}.fa").write_text(f">chr1\n{bases}\n")
+    monkeypatch.setattr(blast, "resolve_entry_for_local_db", lambda db, entry: entry)
+    monkeypatch.setattr(blast.subprocess, "run", lambda *a, **kw: CompletedProcess(
+        [], 1, "", "DB contains no accession info"
+    ))
+    assert blast.fetch_sequence_local_db("sample.v2", "chr1", 1, 4) == "TTTT"
+    (tmp_path / "sample.v2.fa").unlink()
+    with pytest.raises(blast.BlastNotFoundError):
+        blast.fetch_sequence_local_db("sample.v2", "chr1", 1, 4)
+
+
+def test_deleting_scanned_db_preserves_other_files_and_databases(client, tmp_path):
+    keep = {"sample.v2.nsq", "sample.v2.fasta", "sample.notes", "sample.fasta", "sample.psq"}
+    for filename in keep | {"sample.nsq", "sample.nin"}:
+        (tmp_path / filename).write_text("keep")
+    (tmp_path / "sample.backups").mkdir()
+    assert db.scan_and_register_existing() == 2
+    response = client.delete("/admin/dbs/sample")
+    assert response.status_code == 200
+    assert response.json()["files_removed"] == 2
+    assert {p.name for p in tmp_path.iterdir()} == keep | {"sample.backups", "registry.json"}
+    assert [item.id for item in db.load_registry()] == ["sample.v2"]
+
+
+def test_delete_error_keeps_registry_for_retry(client, tmp_path, monkeypatch):
+    index = tmp_path / "busy.nsq"
+    index.touch()
+    db.scan_and_register_existing()
+    original = Path.unlink
+
+    def unlink(path, *args, **kwargs):
+        if path == index:
+            raise PermissionError("busy")
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+    assert client.delete("/admin/dbs/busy").status_code == 500
+    assert [item.id for item in db.load_registry()] == ["busy"]
+
+
+def test_broken_registry_is_not_overwritten(client, tmp_path):
+    (tmp_path / "new.nsq").touch()
+    registry = tmp_path / "registry.json"
+    registry.write_text("incomplete")
+    assert client.post("/admin/dbs/index_existing", json={}).status_code == 500
+    assert registry.read_text() == "incomplete"
+
+
+def test_download_uses_compression_bytes_and_preserves_neighbours(client, tmp_path, monkeypatch):
+    async def download(url, dest, **kwargs):
+        dest.write_bytes(gzip.compress(b">seq\nACGT\n"))
+
+    def build(fasta, db_type, name, prefix):
+        assert fasta.read_bytes() == b">seq\nACGT\n"
+        Path(f"{prefix}.nsq").touch()
+
+    monkeypatch.setattr(db, "download_file", download)
+    monkeypatch.setattr(db, "run_makeblastdb", build)
+    job = Job(id="fake", kind="download")
+    url = "https://example.org/data.fa.gz?version=2"
+    asyncio.run(db.download_and_index_task(job, url, "Sample", "sample.v2", "nucl"))
+    assert (tmp_path / "sample.v2.fasta").is_file()
+    assert client.delete("/admin/dbs/sample.v2").json()["files_removed"] == 2
+    assert set(tmp_path.iterdir()) == {tmp_path / "registry.json"}
+
+
+@pytest.mark.parametrize("failure", ["build", "collision", "registry"])
+def test_failed_build_never_publishes_partial_files(client, tmp_path, monkeypatch, failure):
+    async def download(url, dest, **kwargs):
+        dest.write_bytes(b">seq\nACGT\n")
+
+    def build(fasta, db_type, name, prefix):
+        Path(f"{prefix}.nsq").write_text("new data")
+        if failure == "build":
+            raise RuntimeError("index failed")
+
+    def fail_save(items):
+        raise PermissionError("registry write failed")
+
+    existing = tmp_path / "test.nsq"
+    if failure == "collision":
+        existing.write_text("existing data")
+    if failure == "registry":
+        monkeypatch.setattr(db, "_save_registry_unlocked", fail_save)
+    monkeypatch.setattr(db, "download_file", download)
+    monkeypatch.setattr(db, "run_makeblastdb", build)
+    job = Job(id="fake", kind="download")
+    with pytest.raises((RuntimeError, FileExistsError, PermissionError)):
+        asyncio.run(db.download_and_index_task(job, "https://example.org/file.fa", "Test", "test", "nucl"))
+    if failure == "collision":
+        assert existing.read_text() == "existing data"
+        assert set(tmp_path.iterdir()) == {existing}
+    else:
+        assert not list(tmp_path.iterdir())

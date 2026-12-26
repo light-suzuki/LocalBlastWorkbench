@@ -31,21 +31,27 @@ logger = logging.getLogger(__name__)
 _REGISTRY_LOCK = threading.Lock()
 
 
+class RegistryError(RuntimeError):
+    """The registry exists but cannot be loaded safely."""
+
+
 def get_registry_path() -> Path:
     return blast_databases_dir() / "registry.json"
 
 
 def _load_registry_unlocked() -> list[DbRegistryItem]:
     p = get_registry_path()
-    if not p.exists():
-        return []
     try:
         with p.open("r", encoding="utf-8") as f:
             data = json.load(f)
+            if not isinstance(data, list):
+                raise ValueError("Expected a list of databases")
             return [DbRegistryItem(**item) for item in data]
-    except Exception as exc:  # noqa: BLE001 - best effort
-        logger.error("Failed to load registry: %s", exc)
+    except FileNotFoundError:
         return []
+    except (OSError, TypeError, ValueError) as exc:
+        raise RegistryError("Cannot read registry.json. Check the file before retrying.") from exc
+
 
 def load_registry() -> list[DbRegistryItem]:
     with _REGISTRY_LOCK:
@@ -84,11 +90,31 @@ def add_to_registry(item: DbRegistryItem) -> None:
         _save_registry_unlocked(items)
 
 
-def remove_from_registry(db_id: str) -> None:
+def delete_registered_db(db_id: str) -> int | None:
+    """Remove only files belonging to this exact prefix and database type."""
     with _REGISTRY_LOCK:
         items = _load_registry_unlocked()
-        items = [x for x in items if x.id != db_id]
-        _save_registry_unlocked(items)
+        target = next((item for item in items if item.id == db_id), None)
+        if target is None:
+            return None
+
+        base = blast_databases_dir()
+        kind = "p" if target.db_type == "prot" else "n"
+        suffixes = ["hr", "in", "sq", "db", "ot", "tf", "to", "js", "og", "os", "si", "sd", "ni", "nd"]
+        files = [base / f"{db_id}.{kind}{suffix}" for suffix in suffixes]
+        if target.source_url:
+            # Only a Workbench download owns its source FASTA.
+            files.append(base / f"{db_id}.fasta")
+
+        removed = 0
+        for path in files:
+            try:
+                path.unlink()
+            except FileNotFoundError:
+                continue
+            removed += 1
+        _save_registry_unlocked([item for item in items if item.id != db_id])
+        return removed
 
 
 def get_db_path(db_id: str) -> Path:
@@ -169,36 +195,38 @@ async def download_and_index_task(job: Any, url: str, name: str, db_id: str, db_
     work_dir = blast_databases_dir()
     work_dir.mkdir(parents=True, exist_ok=True)
 
-    temp_download = work_dir / f"{db_id}.download.tmp"
-    final_fasta = work_dir / f"{db_id}.fasta"
+    with tempfile.TemporaryDirectory(dir=work_dir) as staging:
+        stage = Path(staging)
+        temp_download = stage / "download.tmp"
+        final_fasta = stage / f"{db_id}.fasta"
 
-    try:
         # 1. Download
         job.update(progress=0.1, message="Downloading FASTA...")
 
         async def on_progress(p: float) -> None:
+            job.raise_if_cancel_requested()
             # Map 0.1 -> 0.6
             job.update(progress=0.1 + (p * 0.5), message=f"Downloading... {int(p*100)}%")
 
         await download_file(url, temp_download, progress_callback=on_progress)
+        job.raise_if_cancel_requested()
 
-        # 2. Decompress if needed
-        if url.endswith(".gz"):
+        # URLs can include queries, and HTTP clients may already have decoded gzip.
+        with temp_download.open("rb") as stream:
+            compressed = stream.read(2) == b"\x1f\x8b"
+        if compressed:
             job.update(progress=0.6, message="Decompressing...")
-            # Run in thread to avoid blocking loop
             await asyncio.to_thread(decompress_gzip, temp_download, final_fasta)
+            temp_download.unlink()
         else:
-            shutil.move(str(temp_download), str(final_fasta))
+            temp_download.rename(final_fasta)
 
         # 3. Makeblastdb
+        job.raise_if_cancel_requested()
         job.update(progress=0.7, message="Building BLAST index (makeblastdb)...")
-        out_prefix = work_dir / db_id
-        await asyncio.to_thread(run_makeblastdb, final_fasta, db_type, name, out_prefix)
+        await asyncio.to_thread(run_makeblastdb, final_fasta, db_type, name, stage / db_id)
 
-        # 4. Cleanup FASTA (Optional? existing system keeps fasta usually)
-        # keeping fasta is good for "Get Sequence".
-
-        # 5. Register
+        job.raise_if_cancel_requested()
         job.update(progress=0.9, message="Registering DB...")
         item = DbRegistryItem(
             id=db_id,
@@ -206,23 +234,34 @@ async def download_and_index_task(job: Any, url: str, name: str, db_id: str, db_
             db_type=db_type,
             source_url=url,
             created_at=datetime.now(timezone.utc).isoformat(),
-            file_path=str(out_prefix)
+            file_path=str(work_dir / db_id)
         )
-        # Run sync registry update in thread as it does I/O
-        await asyncio.to_thread(add_to_registry, item)
+        await asyncio.to_thread(_publish_download, stage, item)
 
         job.update(progress=1.0, message="Completed")
         return {"status": "success", "db_id": db_id}
 
-    except Exception:  # noqa: BLE001 - surfaced via job_service
-        logger.exception("DB download task failed")
-        raise
-    finally:
-        # best-effort cleanup (on success, temp file is moved or already deleted)
+
+def _publish_download(stage: Path, item: DbRegistryItem) -> None:
+    # Stage within the database directory so publication never crosses filesystems.
+    with _REGISTRY_LOCK:
+        items = _load_registry_unlocked()
+        files = list(stage.iterdir())
+        if any(existing.id == item.id for existing in items) or any(
+            os.path.lexists(stage.parent / file.name) for file in files
+        ):
+            raise FileExistsError(f"Database files already exist for {item.id}. Choose another name.")
+        published = []
         try:
-            temp_download.unlink(missing_ok=True)
+            for file in files:
+                destination = stage.parent / file.name
+                file.rename(destination)
+                published.append(destination)
+            _save_registry_unlocked([*items, item])
         except Exception:
-            pass
+            for file in published:
+                file.rename(stage / file.name)
+            raise
 
 
 def scan_and_register_existing() -> int:
@@ -232,42 +271,24 @@ def scan_and_register_existing() -> int:
         return 0
 
     with _REGISTRY_LOCK:
-        known_ids = {item.id for item in _load_registry_unlocked()}
-    
-    # Simple logic: check for .nsq or .psq
-    new_items: list[DbRegistryItem] = []
-    
-    # Nucl
-    for p in base.glob("*.nsq"):
-        db_id = p.stem # remove .nsq
-        if db_id in known_ids: continue
-        new_items.append(DbRegistryItem(
-            id=db_id,
-            name=f"{db_id} (Auto-detected)",
-            db_type="nucl",
-            created_at=datetime.now().isoformat(),
-            file_path=str(base / db_id)
-        ))
-        known_ids.add(db_id)
-        
-    # Prot
-    for p in base.glob("*.psq"):
-        db_id = p.stem 
-        if db_id in known_ids: continue
-        new_items.append(DbRegistryItem(
-            id=db_id,
-            name=f"{db_id} (Auto-detected)",
-            db_type="prot",
-            created_at=datetime.now().isoformat(),
-            file_path=str(base / db_id)
-        ))
-        known_ids.add(db_id)
-
-    if new_items:
-        with _REGISTRY_LOCK:
-            current = _load_registry_unlocked()
-            current.extend(new_items)
-            _save_registry_unlocked(current)
-    
-    return len(new_items)
+        items = _load_registry_unlocked()
+        known_ids = {item.id for item in items}
+        added = 0
+        for pattern, db_type in (("*.nsq", "nucl"), ("*.psq", "prot")):
+            for index in base.glob(pattern):
+                db_id = index.stem
+                if db_id in known_ids or not index.is_file():
+                    continue
+                items.append(DbRegistryItem(
+                    id=db_id,
+                    name=f"{db_id} (Auto-detected)",
+                    db_type=db_type,
+                    created_at=datetime.now(timezone.utc).isoformat(),
+                    file_path=str(base / db_id),
+                ))
+                known_ids.add(db_id)
+                added += 1
+        if added:
+            _save_registry_unlocked(items)
+        return added
 

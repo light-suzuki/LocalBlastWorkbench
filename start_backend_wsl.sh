@@ -27,8 +27,9 @@ if [[ -f ".env.wsl" ]]; then
   set +a
 fi
 
-if [[ "${BLASTDB_DIR:-}" =~ ^[A-Za-z]:\\ ]]; then
-  echo "BLASTDB_DIR looks like a Windows path: ${BLASTDB_DIR}"
+db_dir="${BLAST_DATABASES_DIR:-${BLASTDB_DIR:-}}"
+if [[ "$db_dir" =~ ^[A-Za-z]: ]]; then
+  echo "BLAST database directory looks like a Windows path: $db_dir"
   echo "When backend runs in WSL, use Linux paths (example: /home/<user>/blastdb or /mnt/c/...)."
   exit 1
 fi

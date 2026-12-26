@@ -40,3 +40,17 @@ Install backend dependencies from `backend/bioapi/requirements.txt`; the engine 
 pinned to a public Git commit. Do not copy engine source into Workbench or use
 private absolute paths as package dependencies. Keep genome/annotation/DB data
 outside Git. Ordinary design and screening do not create or modify databases.
+
+## Local database files
+
+DB Manager scans the directory selected by `BLAST_DATABASES_DIR`, which defaults
+to `~/.sequence_workbench/blast_databases` in WSL. Preserve the complete prefix,
+including dots. For example, `sample.v2.nsq`, `sample.v2.fasta` and `sample.v2.gff3`
+belong to `sample.v2`. If `blastdbcmd` cannot retrieve a sequence, the FASTA
+fallback requires a matching prefix or the input FASTA itself as the prefix.
+It no longer guesses from a single unrelated FASTA in the directory.
+
+Deleting a scanned database removes its recognized index files and keeps the
+original FASTA, annotations and other nearby files. Workbench downloads also
+own the `.fasta` they created. If deletion fails, the registry keeps the entry
+so the operation can be retried.
