@@ -134,21 +134,22 @@ def delete_registered_db(db_id: str) -> int | None:
         base = blast_databases_dir()
         kind = "p" if target.db_type == "prot" else "n"
         _check_single_database(base, db_id, kind)
-        suffixes = ["hr", "in", "sq", "db", "ot", "tf", "to", "js", "og", "os", "si", "sd", "ni", "nd"]
-        files = [base / f"{db_id}.{kind}{suffix}" for suffix in suffixes]
+        core = [base / f"{db_id}.{kind}{suffix}" for suffix in ("hr", "in", "sq")]
+        sidecars = ("db", "ot", "tf", "to", "js", "og", "os", "si", "sd", "ni", "nd")
+        files = core + [base / f"{db_id}.{kind}{suffix}" for suffix in sidecars]
         if target.source_url:
             # Only a Workbench download owns its source FASTA.
             files.append(base / f"{db_id}.fasta")
 
-        # Verify all files before the first unlink. A .pdb may be an unrelated
-        # structure, and .pot may be a presentation template.
+        # Without a download record only the three core indexes are identifiable.
+        # Check the complete deletion set before the first unlink.
         verified = []
         for path in files:
             try:
                 identity = file_identity(path)
             except FileNotFoundError:
                 continue
-            if target.generated_files or path.suffix in {".pdb", ".pot"}:
+            if target.generated_files or path not in core:
                 if target.generated_files.get(path.name) != identity:
                     raise DatabaseOwnershipError(f"Cannot verify ownership of {path.name}. No files deleted.")
             verified.append(path)

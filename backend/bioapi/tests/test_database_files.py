@@ -83,11 +83,30 @@ def test_scanned_protein_db_does_not_own_a_structure_with_the_same_name(client, 
     assert {p.name: p.read_bytes() for p in tmp_path.iterdir()} == before
 
 
+@pytest.mark.parametrize(("kind", "extra"), [
+    ("p", "psd"), ("p", "pto"), ("n", "ndb"), ("n", "njs"), ("n", "fasta"),
+])
+def test_untracked_sidecar_blocks_deletion_before_core_files_change(client, tmp_path, kind, extra):
+    for suffix in ("hr", "in", "sq"):
+        (tmp_path / f"model.{kind}{suffix}").touch()
+    (tmp_path / f"model.{extra}").write_text("preserve")
+    db.scan_and_register_existing()
+    if extra == "fasta":
+        legacy = db.load_registry()[0]
+        legacy.source_url = "https://example.org/model.fa"
+        db.save_registry([legacy])
+    before = {p.name: p.read_bytes() for p in tmp_path.iterdir()}
+    response = client.delete("/admin/dbs/model")
+    assert response.status_code == 409
+    assert f"model.{extra}" in response.json()["detail"]
+    assert {p.name: p.read_bytes() for p in tmp_path.iterdir()} == before
+
+
 @pytest.mark.parametrize("replaced", [False, True])
 def test_only_unchanged_generated_files_can_be_deleted(client, tmp_path, replaced):
     stage = tmp_path / "stage"
     stage.mkdir()
-    for ext in ("psq", "pin", "phr", "pdb", "fasta"):
+    for ext in ("psq", "pin", "phr", "pdb", "psd", "fasta"):
         (stage / f"model.{ext}").write_text("generated")
     db._publish_download(stage, db.DbRegistryItem(
         id="model", name="Model", db_type="prot", created_at="2026-01-01",
@@ -104,7 +123,7 @@ def test_only_unchanged_generated_files_can_be_deleted(client, tmp_path, replace
         assert {p.name: p.read_bytes() for p in tmp_path.iterdir()} == before
     else:
         assert response.status_code == 200
-        assert response.json()["files_removed"] == 5
+        assert response.json()["files_removed"] == 6
         assert set(tmp_path.iterdir()) == {tmp_path / "registry.json"}
 
 
