@@ -320,24 +320,21 @@ def _blast_align_map(query: str, subject: str) -> tuple[list[Optional[int]], flo
     if not q or not s:
         return ([], 0.0)
 
-    with tempfile.NamedTemporaryFile(mode="w", suffix=".fa", delete=True) as qf, tempfile.NamedTemporaryFile(
-        mode="w", suffix=".fa", delete=True
-    ) as sf:
-        qf.write(">q\n")
-        qf.write(q + "\n")
-        qf.flush()
-        sf.write(">s\n")
-        sf.write(s + "\n")
-        sf.flush()
+    # Close both files before blastn reopens them on Windows.
+    with tempfile.TemporaryDirectory() as work_dir:
+        qf = Path(work_dir) / "query.fa"
+        sf = Path(work_dir) / "subject.fa"
+        qf.write_text(f">q\n{q}\n", encoding="utf-8")
+        sf.write_text(f">s\n{s}\n", encoding="utf-8")
 
         cmd = [
             blast_service._blast_bin("blastn"),
             "-task",
             "megablast",
             "-query",
-            qf.name,
+            str(qf),
             "-subject",
-            sf.name,
+            str(sf),
             "-evalue",
             "1e-50",
             "-dust",

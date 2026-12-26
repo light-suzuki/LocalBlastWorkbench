@@ -52,5 +52,6 @@ It no longer guesses from a single unrelated FASTA in the directory.
 
 Deleting a scanned database removes its recognized index files and keeps the
 original FASTA, annotations and other nearby files. Workbench downloads also
-own the `.fasta` they created. If deletion fails, the registry keeps the entry
-so the operation can be retried.
+own the `.fasta` they created. When an alias or numbered volumes make ownership
+ambiguous, DB Manager refuses deletion before changing any files. If deletion
+fails, the registry keeps the entry so the operation can be retried.

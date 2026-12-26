@@ -35,6 +35,10 @@ class RegistryError(RuntimeError):
     """The registry exists but cannot be loaded safely."""
 
 
+class SplitDatabaseError(RuntimeError):
+    """A database alias or numbered volume cannot be safely removed in isolation."""
+
+
 def get_registry_path() -> Path:
     return blast_databases_dir() / "registry.json"
 
@@ -90,6 +94,23 @@ def add_to_registry(item: DbRegistryItem) -> None:
         _save_registry_unlocked(items)
 
 
+def _check_single_database(base: Path, db_id: str, kind: str) -> None:
+    # A numbered part can also be an independently registered database.
+    parent, _, number = db_id.rpartition(".")
+    numbered = bool(parent and len(number) >= 2 and number.isdecimal())
+    for file in base.iterdir():
+        prefix, ext = file.stem, file.suffix
+        if ext == f".{kind}al" and (prefix == db_id or (numbered and prefix == parent)):
+            raise SplitDatabaseError("Cannot delete a database alias or one of its volumes.")
+        if ext not in (f".{kind}sq", f".{kind}hr", f".{kind}in"):
+            continue
+        root, _, part = prefix.rpartition(".")
+        if len(part) >= 2 and part.isdecimal() and (
+            root == db_id or (numbered and root == parent and part != number)
+        ):
+            raise SplitDatabaseError("Cannot delete a database with ambiguous numbered volumes.")
+
+
 def delete_registered_db(db_id: str) -> int | None:
     """Remove only files belonging to this exact prefix and database type."""
     with _REGISTRY_LOCK:
@@ -100,6 +121,7 @@ def delete_registered_db(db_id: str) -> int | None:
 
         base = blast_databases_dir()
         kind = "p" if target.db_type == "prot" else "n"
+        _check_single_database(base, db_id, kind)
         suffixes = ["hr", "in", "sq", "db", "ot", "tf", "to", "js", "og", "os", "si", "sd", "ni", "nd"]
         files = [base / f"{db_id}.{kind}{suffix}" for suffix in suffixes]
         if target.source_url:

@@ -85,6 +85,8 @@ async def delete_db(db_id: str):
 
     try:
         count = db_service.delete_registered_db(db_id)
+    except db_service.SplitDatabaseError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except OSError as exc:
         raise HTTPException(status_code=500, detail="DB deletion incomplete. Check file access and retry.") from exc
     if count is None:

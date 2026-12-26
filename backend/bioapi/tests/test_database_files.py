@@ -86,6 +86,37 @@ def test_delete_error_keeps_registry_for_retry(client, tmp_path, monkeypatch):
     assert [item.id for item in db.load_registry()] == ["busy"]
 
 
+@pytest.mark.parametrize(("kind", "db_type"), [("n", "nucl"), ("p", "prot")])
+@pytest.mark.parametrize("requested", ["sample", "sample.00"])
+def test_split_database_deletion_is_rejected_before_any_changes(
+    client, tmp_path, kind, db_type, requested
+):
+    for filename in (
+        f"sample.{kind}al", f"sample.{kind}db", "sample.fasta",
+        f"sample.00.{kind}sq", f"sample.01.{kind}sq", f"sample.v2.{kind}sq",
+    ):
+        (tmp_path / filename).write_text("keep")
+    db.scan_and_register_existing()
+    db.add_to_registry(db.DbRegistryItem(
+        id="sample", name="Sample", db_type=db_type, created_at="2026-01-01",
+        source_url="https://example.org/file.fa",
+    ))
+    before = {p.name: p.read_bytes() for p in tmp_path.iterdir()}
+    response = client.delete(f"/admin/dbs/{requested}")
+    assert response.status_code == 409
+    assert "volume" in response.json()["detail"]
+    assert {p.name: p.read_bytes() for p in tmp_path.iterdir()} == before
+
+
+def test_numbered_sibling_never_gets_deleted_even_without_alias(client, tmp_path):
+    for name in ("sample.nsq", "sample.00.nsq", "sample.v2.nsq"):
+        (tmp_path / name).touch()
+    db.scan_and_register_existing()
+    before = {p.name: p.read_bytes() for p in tmp_path.iterdir()}
+    assert client.delete("/admin/dbs/sample").status_code == 409
+    assert {p.name: p.read_bytes() for p in tmp_path.iterdir()} == before
+
+
 def test_broken_registry_is_not_overwritten(client, tmp_path):
     (tmp_path / "new.nsq").touch()
     registry = tmp_path / "registry.json"
