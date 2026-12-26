@@ -31,6 +31,7 @@ from typing import Iterable, List
 import httpx
 
 from ..core.config import get_settings
+from . import db_service
 from .genome import Genome
 from ..core.paths import blast_cold_databases_dir, blast_databases_dir, blast_gpu_prefilter_cache_dir, workbench_tmp_dir, expand_user_path
 
@@ -4356,13 +4357,39 @@ def _find_fasta_for_db(db_prefix: Path, *, include_protein: bool = False) -> Pat
     suffixes = (".fa", ".fasta", ".fna", ".fas")
     if include_protein:
         suffixes += (".faa", ".pep.fa")
-    if db_prefix.suffix.lower() in suffixes and db_prefix.is_file():
-        return db_prefix
-    for suffix in suffixes:
-        candidate = Path(f"{db_prefix}{suffix}")
-        if candidate.is_file():
-            return candidate
-    return None
+    candidates = [Path(f"{db_prefix}{s}") for s in suffixes]
+    candidates = [path for path in candidates if path.is_file()]
+    direct = db_prefix.suffix.lower() in suffixes and db_prefix.is_file()
+    if not direct and not candidates:
+        return None
+
+    registered = {}
+    if db_prefix.parent.resolve() == blast_databases_dir().resolve():
+        try:
+            registered = {item.id: item for item in db_service.load_registry()}
+        except db_service.RegistryError:
+            return None
+    record = registered.get(db_prefix.name)
+    if record and record.source_url:
+        # Downloads always use the complete prefix, even for an ID like sample.fasta.
+        source = Path(f"{db_prefix}.fasta")
+        if source not in candidates:
+            return None
+        if record.generated_files and record.generated_files.get(source.name) != db_service.file_identity(source):
+            return None
+        return source
+
+    if direct:
+        # A file named sample.fasta can already be the source for the sample DB.
+        for suffix in suffixes:
+            if not db_prefix.name.lower().endswith(suffix):
+                continue
+            parent = Path(str(db_prefix)[:-len(suffix)])
+            if parent.name in registered or _db_exists(parent) or _db_exists(parent, db_type="prot"):
+                break
+        else:
+            candidates.append(db_prefix)
+    return candidates[0] if len(candidates) == 1 else None
 
 
 @lru_cache(maxsize=256)
@@ -4597,29 +4624,14 @@ def _resolve_cuda_db_fasta(db_prefix: str) -> str:
     """
     CUDA 系バイナリに渡す DB FASTA パスを解決する。
 
-    フロント側は BLAST DB prefix（拡張子なし）を渡すため、
-    `.fa/.fasta/.fna/.fas/.pep.fa` を順に探して使う。
+    各画面で同じ DB prefix から同じファイルを選ぶ。
     """
     db_norm = normalize_db_prefix(db_prefix)
-    p = Path(db_norm)
-    candidates = [
-        p,
-        Path(f"{db_norm}.fa"),
-        Path(f"{db_norm}.fasta"),
-        Path(f"{db_norm}.fna"),
-        Path(f"{db_norm}.fas"),
-        Path(f"{db_norm}.pep.fa"),
-    ]
-    seen: set[str] = set()
-    for cand in candidates:
-        key = str(cand)
-        if key in seen:
-            continue
-        seen.add(key)
-        if cand.exists() and cand.is_file():
-            return str(cand)
+    fasta = _find_fasta_for_db(Path(db_norm), include_protein=True)
+    if fasta is not None:
+        return str(fasta)
     raise BlastExecutionError(
-        "CUDA-BLAST 用の FASTA が見つかりません。"
+        "CUDA-BLAST 用の FASTA を一意に特定できません。"
         f" db={db_prefix}（{db_norm}.fa / .fasta / .fna などを確認してください）"
     )
 

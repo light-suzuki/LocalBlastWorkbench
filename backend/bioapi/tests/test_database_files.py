@@ -70,6 +70,80 @@ def test_deleting_scanned_db_preserves_other_files_and_databases(client, tmp_pat
     assert [item.id for item in db.load_registry()] == ["sample.v2"]
 
 
+@pytest.mark.parametrize("broken", [False, True])
+def test_scanned_protein_db_does_not_own_a_structure_with_the_same_name(client, tmp_path, broken):
+    for ext in ("psq", "pin", "phr", "pdb"):
+        (tmp_path / f"model.{ext}").write_text(f"original {ext}")
+    db.scan_and_register_existing()
+    if broken:
+        (tmp_path / "registry.json").write_text("incomplete")
+    before = {p.name: p.read_bytes() for p in tmp_path.iterdir()}
+    response = client.delete("/admin/dbs/model")
+    assert response.status_code == (500 if broken else 409)
+    assert {p.name: p.read_bytes() for p in tmp_path.iterdir()} == before
+
+
+@pytest.mark.parametrize("replaced", [False, True])
+def test_only_unchanged_generated_files_can_be_deleted(client, tmp_path, replaced):
+    stage = tmp_path / "stage"
+    stage.mkdir()
+    for ext in ("psq", "pin", "phr", "pdb", "fasta"):
+        (stage / f"model.{ext}").write_text("generated")
+    db._publish_download(stage, db.DbRegistryItem(
+        id="model", name="Model", db_type="prot", created_at="2026-01-01",
+        source_url="https://example.org/model.fa", file_path=str(tmp_path / "model"),
+    ))
+    stage.rmdir()
+    assert "generated_files" not in client.get("/admin/dbs").json()[0]
+    if replaced:
+        (tmp_path / "model.pdb").write_text("different structure")
+    before = {p.name: p.read_bytes() for p in tmp_path.iterdir()}
+    response = client.delete("/admin/dbs/model")
+    if replaced:
+        assert response.status_code == 409
+        assert {p.name: p.read_bytes() for p in tmp_path.iterdir()} == before
+    else:
+        assert response.status_code == 200
+        assert response.json()["files_removed"] == 5
+        assert set(tmp_path.iterdir()) == {tmp_path / "registry.json"}
+
+
+@pytest.mark.parametrize("managed", [False, True])
+def test_fasta_named_database_does_not_borrow_its_neighbours_source(client, tmp_path, managed):
+    for name in ("sample", "sample.fasta"):
+        (tmp_path / f"{name}.nsq").touch()
+        (tmp_path / f"{name}.fasta").write_text(name)
+        if managed:
+            db.add_to_registry(db.DbRegistryItem(
+                id=name, name=name, created_at="2026-01-01",
+                source_url="https://example.org/data.fa", file_path=str(tmp_path / name),
+            ))
+    db.scan_and_register_existing()
+    child = tmp_path / "sample.fasta"
+    source = tmp_path / "sample.fasta.fasta"
+    assert blast._find_fasta_for_db(child) == source
+    assert blast._resolve_cuda_db_fasta(str(child)) == str(source)
+    assert blast._find_fasta_for_db(tmp_path / "sample") == child
+    (tmp_path / "registry.json").write_text("incomplete")
+    assert blast._find_fasta_for_db(child) is None
+    with pytest.raises(blast.BlastExecutionError):
+        blast._resolve_cuda_db_fasta(str(child))
+    source.unlink()
+    assert blast._find_fasta_for_db(child) is None
+    (tmp_path / "registry.json").unlink()
+    assert blast._find_fasta_for_db(child) is None
+
+
+def test_ambiguous_fasta_files_are_not_selected_by_extension_order(client, tmp_path):
+    prefix = tmp_path / "other"
+    (tmp_path / "other.fa").touch()
+    (tmp_path / "other.fasta").touch()
+    assert blast._find_fasta_for_db(prefix) is None
+    with pytest.raises(blast.BlastExecutionError):
+        blast._resolve_cuda_db_fasta(str(prefix))
+    assert blast._find_fasta_for_db(tmp_path / "other.fa") == tmp_path / "other.fa"
+
+
 def test_delete_error_keeps_registry_for_retry(client, tmp_path, monkeypatch):
     index = tmp_path / "busy.nsq"
     index.touch()
@@ -123,6 +197,18 @@ def test_broken_registry_is_not_overwritten(client, tmp_path):
     registry.write_text("incomplete")
     assert client.post("/admin/dbs/index_existing", json={}).status_code == 500
     assert registry.read_text() == "incomplete"
+
+
+def test_duplicate_registry_entries_cannot_authorize_removal(client, tmp_path):
+    (tmp_path / "sample.nsq").touch()
+    (tmp_path / "sample.fasta").touch()
+    db.scan_and_register_existing()
+    item = db.load_registry()[0]
+    db.save_registry([item, item])
+    before = {p.name: p.read_bytes() for p in tmp_path.iterdir()}
+    assert client.delete("/admin/dbs/sample").status_code == 500
+    assert blast._find_fasta_for_db(tmp_path / "sample") is None
+    assert {p.name: p.read_bytes() for p in tmp_path.iterdir()} == before
 
 
 def test_download_uses_compression_bytes_and_preserves_neighbours(client, tmp_path, monkeypatch):

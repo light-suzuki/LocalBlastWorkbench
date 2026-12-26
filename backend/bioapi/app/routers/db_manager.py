@@ -25,7 +25,7 @@ def sanitize_id(name: str) -> str:
     return s.lower()
 
 
-@router.get("", response_model=list[DbRegistryItem])
+@router.get("", response_model=list[DbRegistryItem], response_model_exclude={"__all__": {"generated_files"}})
 async def list_dbs() -> list[DbRegistryItem]:
     """
     登録済みDB一覧を返す。
@@ -85,7 +85,7 @@ async def delete_db(db_id: str):
 
     try:
         count = db_service.delete_registered_db(db_id)
-    except db_service.SplitDatabaseError as exc:
+    except db_service.DatabaseOwnershipError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except OSError as exc:
         raise HTTPException(status_code=500, detail="DB deletion incomplete. Check file access and retry.") from exc

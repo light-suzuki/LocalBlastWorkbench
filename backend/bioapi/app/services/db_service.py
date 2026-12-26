@@ -35,7 +35,11 @@ class RegistryError(RuntimeError):
     """The registry exists but cannot be loaded safely."""
 
 
-class SplitDatabaseError(RuntimeError):
+class DatabaseOwnershipError(RuntimeError):
+    """File ownership is ambiguous, so the database must be left intact."""
+
+
+class SplitDatabaseError(DatabaseOwnershipError):
     """A database alias or numbered volume cannot be safely removed in isolation."""
 
 
@@ -50,7 +54,10 @@ def _load_registry_unlocked() -> list[DbRegistryItem]:
             data = json.load(f)
             if not isinstance(data, list):
                 raise ValueError("Expected a list of databases")
-            return [DbRegistryItem(**item) for item in data]
+            items = [DbRegistryItem(**item) for item in data]
+            if len({item.id for item in items}) != len(items):
+                raise ValueError("Duplicate database IDs")
+            return items
     except FileNotFoundError:
         return []
     except (OSError, TypeError, ValueError) as exc:
@@ -111,6 +118,11 @@ def _check_single_database(base: Path, db_id: str, kind: str) -> None:
             raise SplitDatabaseError("Cannot delete a database with ambiguous numbered volumes.")
 
 
+def file_identity(path: Path) -> tuple[int, int, int, int]:
+    st = path.lstat()
+    return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns
+
+
 def delete_registered_db(db_id: str) -> int | None:
     """Remove only files belonging to this exact prefix and database type."""
     with _REGISTRY_LOCK:
@@ -128,8 +140,21 @@ def delete_registered_db(db_id: str) -> int | None:
             # Only a Workbench download owns its source FASTA.
             files.append(base / f"{db_id}.fasta")
 
-        removed = 0
+        # Verify all files before the first unlink. A .pdb may be an unrelated
+        # structure, and .pot may be a presentation template.
+        verified = []
         for path in files:
+            try:
+                identity = file_identity(path)
+            except FileNotFoundError:
+                continue
+            if target.generated_files or path.suffix in {".pdb", ".pot"}:
+                if target.generated_files.get(path.name) != identity:
+                    raise DatabaseOwnershipError(f"Cannot verify ownership of {path.name}. No files deleted.")
+            verified.append(path)
+
+        removed = 0
+        for path in verified:
             try:
                 path.unlink()
             except FileNotFoundError:
@@ -279,6 +304,7 @@ def _publish_download(stage: Path, item: DbRegistryItem) -> None:
                 destination = stage.parent / file.name
                 file.rename(destination)
                 published.append(destination)
+            item.generated_files = {p.name: file_identity(p) for p in published}
             _save_registry_unlocked([*items, item])
         except Exception:
             for file in published:

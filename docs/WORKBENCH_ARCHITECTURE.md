@@ -48,10 +48,14 @@ to `~/.sequence_workbench/blast_databases` in WSL. Preserve the complete prefix,
 including dots. For example, `sample.v2.nsq`, `sample.v2.fasta` and `sample.v2.gff3`
 belong to `sample.v2`. If `blastdbcmd` cannot retrieve a sequence, the FASTA
 fallback requires a matching prefix or the input FASTA itself as the prefix.
-It no longer guesses from a single unrelated FASTA in the directory.
+For a downloaded DB named `sample.fasta`, the source is `sample.fasta.fasta`.
+If the registry cannot be read or multiple candidate files remain, the
+workbench declines to guess which source to use.
 
 Deleting a scanned database removes its recognized index files and keeps the
 original FASTA, annotations and other nearby files. Workbench downloads also
 own the `.fasta` they created. When an alias or numbered volumes make ownership
-ambiguous, DB Manager refuses deletion before changing any files. If deletion
+ambiguous, DB Manager refuses deletion before changing any files. The same
+applies to a `.pdb` or `.pot` file without a matching identity recorded at
+download, and to replaced files in newly downloaded databases. If deletion
 fails, the registry keeps the entry so the operation can be retried.
