@@ -96,9 +96,9 @@ DEFAULT_ENZYMES: list[str] = [
 
 
 def _rev_comp(seq: str) -> str:
-    s = normalize_sequence(seq)
-    trans = str.maketrans({"A": "T", "T": "A", "C": "G", "G": "C"})
-    return s.translate(trans)[::-1]
+    # IUPAC 曖昧塩基（R/Y/K/M/B/V/D/H など）も相補にする。
+    # ACGT だけを変換すると、マイナス鎖の比較ゲノムで R が Y にならずに残る。
+    return str(Seq(normalize_sequence(seq)).reverse_complement())
 
 
 def _db_label(db_path: str) -> str:

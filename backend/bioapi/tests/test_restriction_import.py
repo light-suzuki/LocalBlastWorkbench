@@ -1,7 +1,7 @@
 from fastapi.testclient import TestClient
 from app.main import create_app
 from app.services.restriction_detail import enzyme_detail, resolve_enzyme
-from app.services.caps_service import _enzyme_classes
+from app.services.caps_service import _enzyme_classes, _rev_comp
 
 client = TestClient(create_app())
 
@@ -45,3 +45,10 @@ def test_same_cut_and_different_cut_relationships_are_distinct():
     classes, rejected = _enzyme_classes(["EcoRI-HF", "EcoRI", "DpnI", "MspJI", "AjuI"])
     assert [enzyme.__name__ for enzyme in classes] == ["EcoRI"]
     assert len(rejected) == 3
+
+
+def test_caps_reverse_complement_keeps_iupac_ambiguity():
+    # minus 鎖の比較ゲノム配列で曖昧塩基が相補にならないと、R が R のまま残る
+    assert _rev_comp("ARKN") == "NMYT"
+    assert _rev_comp("acgt\nBDHVSW") == "WSBDHVACGT"
+    assert _rev_comp(_rev_comp("GAATTCRYKMBDHVN")) == "GAATTCRYKMBDHVN"
