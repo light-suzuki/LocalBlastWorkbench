@@ -40,8 +40,9 @@ def blast_databases_dir() -> Path:
 
     Override:
     - $BLAST_DATABASES_DIR
+    - $BLASTDB_DIR (older .env.wsl templates)
     """
-    raw = (os.getenv("BLAST_DATABASES_DIR") or "").strip()
+    raw = (os.getenv("BLAST_DATABASES_DIR") or "").strip() or (os.getenv("BLASTDB_DIR") or "").strip()
     if raw:
         return Path(raw).expanduser()
     return data_home() / "blast_databases"

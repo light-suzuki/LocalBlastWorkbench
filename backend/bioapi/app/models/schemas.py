@@ -1133,6 +1133,7 @@ class DbRegistryItem(BaseModel):
     source_url: Optional[str] = Field(None)
     created_at: str = Field(..., description="ISO8601")
     file_path: Optional[str] = Field(None, description="Blast DB ファイル(.nsq/.psq)への絶対パス")
+    generated_files: dict[str, tuple[int, int, int, int]] = Field(default_factory=dict)
 
 
 class DbDownloadRequest(BaseModel):

@@ -7,6 +7,7 @@ from . import __version__
 from .core.config import get_settings
 from .routers import annot, blast, caps, db_manager, ensembl_seq, gene_structure, jobs, primers, sequence, tools
 from .routers import primer_engine
+from .services.db_service import RegistryError
 
 
 def _loopback(host: str | None) -> bool:
@@ -42,6 +43,10 @@ def create_app() -> FastAPI:
         if not allow_remote and not _loopback(request.headers.get("host")):
             return JSONResponse(status_code=403, content={"detail": "This API accepts localhost requests only."})
         return await call_next(request)
+
+    @app.exception_handler(RegistryError)
+    async def registry_error(request: Request, exc: RegistryError):
+        return JSONResponse(status_code=500, content={"detail": str(exc)})
 
     @app.get("/health", tags=["health"])
     async def health() -> dict[str, str]:

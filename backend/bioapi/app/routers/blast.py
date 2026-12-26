@@ -283,10 +283,12 @@ async def list_local_dbs(db_type: str = "nucl") -> list[LocalBlastDbInfo]:
     prefixes: list[tuple[str, Path]] = []
     if kind in {"nucl", "all"}:
         for nsq in base.glob("*.nsq"):
-            prefixes.append(("nucl", nsq.with_suffix("")))
+            if nsq.is_file():
+                prefixes.append(("nucl", nsq.with_suffix("")))
     if kind in {"prot", "all"}:
         for psq in base.glob("*.psq"):
-            prefixes.append(("prot", psq.with_suffix("")))
+            if psq.is_file():
+                prefixes.append(("prot", psq.with_suffix("")))
 
     # 重複除去（順序保持）
     uniq: list[tuple[str, Path]] = []
@@ -301,14 +303,7 @@ async def list_local_dbs(db_type: str = "nucl") -> list[LocalBlastDbInfo]:
     out: list[LocalBlastDbInfo] = []
     for dtype, p in uniq:
         label = p.name
-        fasta_candidates = [
-            p.with_suffix(".fa"),
-            p.with_suffix(".fasta"),
-            p.with_suffix(".fna"),
-            p.with_suffix(".faa"),
-            p.with_suffix(".pep.fa"),
-        ]
-        has_fasta = any(x.exists() for x in fasta_candidates)
+        has_fasta = blast_service._find_fasta_for_db(p, include_protein=dtype == "prot") is not None
 
         # best-effort guess based on blast_service's known mapping
         has_annot = blast_service.guess_db_gff_path(str(p)) is not None

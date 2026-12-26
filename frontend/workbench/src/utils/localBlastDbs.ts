@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type Dispatch, type SetStateAction } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { bioapiClient } from "../api/bioapiClient";
 import type { LocalBlastDbInfo } from "../types/blast";
 
@@ -12,7 +12,7 @@ export type LocalBlastDbOption = {
 
 export const CUSTOM_DB_VALUE = "__custom__";
 
-export const DEFAULT_BLAST_DB_BASE = "~/sequence_workbench_databases";
+export const DEFAULT_BLAST_DB_BASE = "~/.sequence_workbench/blast_databases";
 
 export const query_TO_ref_VIRTUAL_DB_VALUE = "__disabled_reference_liftover__";
 export const query_TO_ref_VIRTUAL_DB_LABEL = "disabled reference liftover";
@@ -164,32 +164,29 @@ export const useLocalBlastDbOptionsByType = (
   error: string | null;
   refresh: () => Promise<void>;
 } => {
-  const [options, setOptions] = useState<LocalBlastDbOption[]>(
-    dbType === "prot" ? FALLBACK_LOCAL_DB_OPTIONS_PROT : FALLBACK_LOCAL_DB_OPTIONS,
-  );
-  const [loading, setLoading] = useState<boolean>(false);
+  const [options, setOptions] = useState<LocalBlastDbOption[]>([]);
+  const requestId = useRef(0);
+  const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
+    const id = ++requestId.current;
     setLoading(true);
-      setError(null);
-      try {
-        const dbs = await bioapiClient.listLocalBlastDbs(dbType);
-        const mapped = (dbs ?? []).map(toOption);
-        const labelSet = new Set(mapped.map((o) => o.label.toLowerCase()));
-        const filtered = mapped.filter((o) => {
-          const lab = (o.label || "").trim();
-          if (!lab.toLowerCase().endsWith("_ps")) return true;
-          const base = lab.slice(0, -3);
-          return !labelSet.has(base.toLowerCase());
-        });
-        if (filtered.length > 0) {
-          setOptions(sortDbOptions(filtered));
-        }
-      } catch (e) {
-        setError(e instanceof Error ? e.message : "ローカル DB の取得に失敗しました。");
-      } finally {
-        setLoading(false);
+    setError(null);
+    try {
+      const dbs = await bioapiClient.listLocalBlastDbs(dbType);
+      if (id !== requestId.current) return;
+      const mapped = (dbs ?? []).map(toOption);
+      const labelSet = new Set(mapped.map((o) => o.label.toLowerCase()));
+      setOptions(mapped.filter((o) => {
+        const lab = (o.label || "").trim().toLowerCase();
+        return !lab.endsWith("_ps") || !labelSet.has(lab.slice(0, -3));
+      }));
+    } catch (e) {
+      if (id !== requestId.current) return;
+      setError(e instanceof Error ? e.message : "ローカル DB の取得に失敗しました。");
+    } finally {
+      if (id === requestId.current) setLoading(false);
     }
   }, [dbType]);
 
@@ -250,22 +247,20 @@ export const usePreferredLocalDbPaths = (
   Dispatch<SetStateAction<string[]>>,
   () => void,
 ] => {
-  const fallbackPaths = useMemo(() => {
-    const raw = fallback && fallback.length ? fallback : FALLBACK_LOCAL_DB_OPTIONS.map((o) => o.value);
-    return normalizeDbPathList(raw);
-  }, [fallback]);
+  const fallbackPaths = useMemo(() => normalizeDbPathList(fallback), [fallback]);
 
   const [selected, setSelectedState] = useState<string[]>(() => {
     const stored = loadPreferredLocalDbPaths();
     return stored ?? fallbackPaths;
   });
+  const latest = useRef(selected);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
 
     const sync = () => {
-      const stored = loadPreferredLocalDbPaths();
-      setSelectedState(stored ?? fallbackPaths);
+      latest.current = loadPreferredLocalDbPaths() ?? fallbackPaths;
+      setSelectedState(latest.current);
     };
 
     const onStorage = (e: StorageEvent) => {
@@ -283,20 +278,15 @@ export const usePreferredLocalDbPaths = (
 
   const setSelected: Dispatch<SetStateAction<string[]>> = useCallback(
     (next) => {
-      setSelectedState((prev) => {
-        const resolved = typeof next === "function" ? (next as (p: string[]) => string[])(prev) : next;
-        const normalized = normalizeDbPathList(resolved);
-        savePreferredLocalDbPaths(normalized);
-        return normalized;
-      });
+      const resolved = typeof next === "function" ? next(latest.current) : next;
+      latest.current = normalizeDbPathList(resolved);
+      setSelectedState(latest.current);
+      savePreferredLocalDbPaths(latest.current);
     },
     [],
   );
 
-  const reset = useCallback(() => {
-    setSelectedState(fallbackPaths);
-    savePreferredLocalDbPaths(fallbackPaths);
-  }, [fallbackPaths]);
+  const reset = useCallback(() => setSelected(fallbackPaths), [fallbackPaths, setSelected]);
 
   return [selected, setSelected, reset] as const;
 };

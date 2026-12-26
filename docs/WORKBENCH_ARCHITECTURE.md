@@ -40,3 +40,38 @@ Install backend dependencies from `backend/bioapi/requirements.txt`; the engine 
 pinned to a public Git commit. Do not copy engine source into Workbench or use
 private absolute paths as package dependencies. Keep genome/annotation/DB data
 outside Git. Ordinary design and screening do not create or modify databases.
+
+## Local database files
+
+DB Manager scans the directory selected by `BLAST_DATABASES_DIR`, which defaults
+to `~/.sequence_workbench/blast_databases` in WSL. Preserve the complete prefix,
+including dots. For example, `sample.v2.nsq`, `sample.v2.fasta` and `sample.v2.gff3`
+belong to `sample.v2`. If `blastdbcmd` cannot retrieve a sequence, the FASTA
+fallback requires a matching prefix or the input FASTA itself as the prefix.
+For a downloaded DB named `sample.fasta`, the source is `sample.fasta.fasta`.
+If the registry cannot be read or multiple candidate files remain, the
+workbench declines to guess which source to use.
+
+### Deleting a database / DBの削除
+
+For a scan or older registry entry without `generated_files`, DB Manager can
+remove only the matching core indexes (`.nsq`, `.nhr`, `.nin` for nucleotide
+databases or `.psq`, `.phr`, `.pin` for proteins). A scanned database's source
+FASTA and annotations stay in place. For new downloads, each file selected
+for deletion must still match the file identity recorded at creation.
+
+HTTP 409 means deletion stopped before any file changed. This includes an
+unverified additional file in the deletion set, such as `.psd`, `.ndb` or a
+legacy download's `.fasta`, as well as ambiguous aliases and volumes. Back up
+the directory and `registry.json`, then inspect the reported file and its
+origin. If you can identify every file, stop the workbench, move the extra
+files to a separate backup directory, restart and retry the single DB deletion.
+Keep the backup and restore any unrelated files without overwriting existing
+ones. Leave unresolved or multi-volume sets intact.
+
+スキャン登録と旧版の記録では、削除できるのは該当する種類の中核索引3種だけです。
+削除候補に所有を確認できないファイルがあると、変更前に HTTP 409 で停止します。
+フォルダ全体と `registry.json` をバックアップし、表示されたファイルの由来を確認してください。
+単一DBで全ファイルを特定できた場合のみ、アプリを停止し、追加ファイルを別の場所に保管してから
+再起動し、削除を再試行できます。別用途のファイルは上書きせず復元してください。
+所有が不明な場合や分割DBはそのまま残してください。

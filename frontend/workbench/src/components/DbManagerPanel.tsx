@@ -1,8 +1,8 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import type { BlastDbChromosome, BlastDbEntrySearchHit } from "../types/blast";
 import { bioapiClient } from "../api/bioapiClient";
 import {
-  FALLBACK_LOCAL_DB_OPTIONS,
+  defaultSelectedDbPaths,
   query_TO_ref_VIRTUAL_DB_LABEL,
   query_TO_ref_VIRTUAL_DB_VALUE,
   labelForDbPath,
@@ -18,8 +18,6 @@ import { dbManagerClient } from "../api/dbManagerClient";
 import type { DbRegistryItem } from "../types/dbManager";
 import { DOWNLOAD_PRESETS } from "../config/referencePresets";
 
-const isVirtualDbValue = (value: string) => value === query_TO_ref_VIRTUAL_DB_VALUE;
-
 export const DbManagerPanel: React.FC = () => {
   const { showToast } = useToast();
   const { options, loading, error, refresh } = useLocalBlastDbOptions();
@@ -28,21 +26,23 @@ export const DbManagerPanel: React.FC = () => {
     [options],
   );
 
-  const [preferred, setPreferred, resetPreferred] = usePreferredLocalDbPaths();
+  const [preferred, setPreferred] = usePreferredLocalDbPaths();
   const preferredSet = useMemo(() => new Set(preferred), [preferred]);
 
-  const firstRealDb = useMemo(() => {
-    const preferredReal = preferred.find((p) => p && !isVirtualDbValue(p));
-    if (preferredReal) return preferredReal;
-    return options[0]?.value ?? FALLBACK_LOCAL_DB_OPTIONS[0]?.value ?? "";
-  }, [options, preferred]);
-
-  const [activeDb, setActiveDb] = useState<string>(firstRealDb);
+  const [selectedDb, setActiveDb] = useState("");
+  const [selectedRef, setChromRefDb] = useState("");
+  const available = (value: string) => options.some((o) => o.value === value);
+  const firstRealDb = preferred.find(available) ?? options[0]?.value ?? "";
+  const activeDb = available(selectedDb) ? selectedDb : firstRealDb;
+  const chromRefDb = available(selectedRef) ? selectedRef
+    : ["UserDB_ref", "UserDB_ALT"].find(available) ?? options[0]?.value ?? "";
   const [chromosomes, setChromosomes] = useState<BlastDbChromosome[] | null>(null);
   const [chromLoading, setChromLoading] = useState<boolean>(false);
   const [chromJobId, setChromJobId] = useState<string | null>(null);
   const [chromJobInfo, setChromJobInfo] = useState<JobInfo | null>(null);
-  const [chromRefDb, setChromRefDb] = useState<string>("UserDB_ref");
+  const [chromRevision, setChromRevision] = useState(0);
+  const [buildingAliases, setBuildingAliases] = useState(false);
+  const searchId = useRef(0);
 
   const [entryQuery, setEntryQuery] = useState<string>("");
   const [entryHits, setEntryHits] = useState<BlastDbEntrySearchHit[] | null>(null);
@@ -53,16 +53,19 @@ export const DbManagerPanel: React.FC = () => {
   const [downloadName, setDownloadName] = useState<string>("");
   const [downloadJobId, setDownloadJobId] = useState<string | null>(null);
   const [downloadJobInfo, setDownloadJobInfo] = useState<JobInfo | null>(null);
+  const [downloading, setDownloading] = useState(false);
   const [registryItems, setRegistryItems] = useState<DbRegistryItem[]>([]);
   const [registryLoading, setRegistryLoading] = useState<boolean>(false);
+  const [registryError, setRegistryError] = useState("");
 
   const fetchRegistry = async () => {
     try {
       setRegistryLoading(true);
+      setRegistryError("");
       const items = await dbManagerClient.listDbs();
       setRegistryItems(items);
     } catch (e) {
-      console.error(e);
+      setRegistryError(e instanceof Error ? e.message : String(e));
     } finally {
       setRegistryLoading(false);
     }
@@ -73,30 +76,38 @@ export const DbManagerPanel: React.FC = () => {
   }, []);
 
   const handleDownload = async () => {
-    if (!downloadUrl || !downloadName) {
+    if (!downloadUrl.trim() || !downloadName.trim()) {
       showToast("URLと名前を入力してください", "error");
       return;
     }
     setDownloadJobInfo(null);
     setDownloadJobId(null);
+    setDownloading(true);
     try {
       const res = await dbManagerClient.downloadDb({
-        url: downloadUrl,
-        name: downloadName,
+        url: downloadUrl.trim(),
+        name: downloadName.trim(),
         db_type: "nucl"
       });
       setDownloadJobId(res.job_id);
       showToast("ダウンロードを開始しました", "success");
 
-      await pollJobUntilDone(res.job_id, {
+      const info = await pollJobUntilDone(res.job_id, {
         onUpdate: (info) => setDownloadJobInfo(info),
         intervalMs: 1000
       });
+      if (info.status === "canceled") {
+        showToast("キャンセルしました", "info");
+        return;
+      }
+      if (info.status !== "succeeded") throw new Error(info.error || "ダウンロードに失敗しました");
       showToast("DB構築完了", "success");
       void fetchRegistry();
       void refresh(); // Refresh local blast options
     } catch (e) {
       showToast(e instanceof Error ? e.message : "ダウンロードに失敗しました", "error");
+    } finally {
+      setDownloading(false);
     }
   };
 
@@ -104,11 +115,12 @@ export const DbManagerPanel: React.FC = () => {
     if (!confirm(`本当にDB ${id} を削除しますか？`)) return;
     try {
       await dbManagerClient.deleteDb(id);
+      setPreferred((prev) => prev.filter((value) => value !== id));
       showToast("削除しました", "success");
       void fetchRegistry();
       void refresh();
     } catch (e) {
-      showToast("削除に失敗しました", "error");
+      showToast(e instanceof Error ? e.message : "削除に失敗しました", "error");
     }
   };
 
@@ -117,19 +129,23 @@ export const DbManagerPanel: React.FC = () => {
       const res = await dbManagerClient.indexExisting();
       showToast(`${res.added} 件の既存DBを登録しました`, "success");
       void fetchRegistry();
+      void refresh();
     } catch (e) {
-      showToast("インデックスに失敗しました", "error");
+      showToast(e instanceof Error ? e.message : "インデックスに失敗しました", "error");
     }
   };
 
   useEffect(() => {
-    setActiveDb(firstRealDb);
-  }, [firstRealDb]);
+    searchId.current += 1;
+    setEntryHits(null);
+    setEntryLoading(false);
+  }, [activeDb]);
 
   useEffect(() => {
     const db = (activeDb || "").trim();
+    setChromosomes(null);
     if (!db) {
-      setChromosomes(null);
+      setChromLoading(false);
       return;
     }
     let cancelled = false;
@@ -151,26 +167,19 @@ export const DbManagerPanel: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [activeDb]);
-
-  useEffect(() => {
-    const hasref = options.some((o) => o.value === "UserDB_ref");
-    const hasALT = options.some((o) => o.value === "UserDB_ALT");
-    if (hasref) setChromRefDb((prev) => prev || "UserDB_ref");
-    else if (hasALT) setChromRefDb((prev) => prev || "UserDB_ALT");
-    else if (options[0]?.value) setChromRefDb((prev) => prev || options[0].value);
-  }, [options]);
+  }, [activeDb, chromRevision]);
 
   const buildChromAliases = async () => {
     const db = (activeDb || "").trim();
     const ref = (chromRefDb || "").trim();
-    if (!db) return;
+    if (!db || !ref) return;
+    setBuildingAliases(true);
     setChromJobId(null);
     setChromJobInfo(null);
     try {
       const job = await bioapiClient.createBuildChromAliasesJob({
         db,
-        ref_db: ref || "UserDB_ref",
+        ref_db: ref,
       });
       setChromJobId(job.job_id);
       const info = await pollJobUntilDone(job.job_id, {
@@ -180,13 +189,13 @@ export const DbManagerPanel: React.FC = () => {
       if (info.status !== "succeeded") {
         throw new Error(info.error ?? "染色体推定に失敗しました。");
       }
-      const rows = await bioapiClient.listDbChromosomes(db);
-      setChromosomes(rows);
+      setChromRevision((value) => value + 1);
       showToast("染色体（chr→entry）推定が完了しました", "success");
     } catch (e) {
       const msg = e instanceof Error ? e.message : "染色体推定に失敗しました。";
       showToast(msg, "error");
     } finally {
+      setBuildingAliases(false);
       setChromJobId(null);
       setChromJobInfo(null);
     }
@@ -211,16 +220,19 @@ export const DbManagerPanel: React.FC = () => {
     const db = (activeDb || "").trim();
     const q = entryQuery.trim();
     if (!db || !q) return;
+    const id = ++searchId.current;
     setEntryLoading(true);
+    setEntryHits(null);
     try {
       const hits = await bioapiClient.searchDbEntries(db, q, 50);
-      setEntryHits(hits);
+      if (id === searchId.current) setEntryHits(hits);
     } catch (e) {
+      if (id !== searchId.current) return;
       const msg = e instanceof Error ? e.message : "entry 検索に失敗しました。";
       showToast(msg, "error");
       setEntryHits(null);
     } finally {
-      setEntryLoading(false);
+      if (id === searchId.current) setEntryLoading(false);
     }
   };
 
@@ -244,6 +256,7 @@ export const DbManagerPanel: React.FC = () => {
               プリセットから選択:
               <select
                 className="seq-input"
+                defaultValue=""
                 onChange={(e) => {
                   const p = DOWNLOAD_PRESETS[e.target.selectedIndex];
                   if (p) {
@@ -282,7 +295,7 @@ export const DbManagerPanel: React.FC = () => {
               type="button"
               className="seq-button"
               onClick={() => void handleDownload()}
-              disabled={!downloadUrl || !downloadName}
+              disabled={downloading || !downloadUrl.trim() || !downloadName.trim()}
             >
               ダウンロード & 構築
             </button>
@@ -297,11 +310,13 @@ export const DbManagerPanel: React.FC = () => {
               type="button"
               className="seq-button secondary"
               onClick={() => void handleIndexExisting()}
+              disabled={registryLoading || downloading}
             >
               既存フォルダからインデックス再構築
             </button>
           </div>
 
+          {registryError && <p role="alert" className="seq-error">{registryError}</p>}
           <div className="table-scroll" style={{ maxHeight: "200px", marginTop: "0.5rem" }}>
             <table className="seq-table">
               <thead>
@@ -353,7 +368,7 @@ export const DbManagerPanel: React.FC = () => {
             <button
               type="button"
               className="seq-button secondary"
-              onClick={() => void refresh()}
+              onClick={() => { void refresh(); void fetchRegistry(); }}
               disabled={loading}
             >
               {loading ? "更新中..." : "再読み込み"}
@@ -406,7 +421,7 @@ export const DbManagerPanel: React.FC = () => {
                   <tr>
                     <td colSpan={5} style={{ textAlign: "left" }}>
                       <span className="seq-hint">
-                        DB が見つかりませんでした（`~/sequence_workbench_databases/*.nsq` を確認してください）。
+                        DB が見つかりませんでした（`~/.sequence_workbench/blast_databases/*.nsq` を確認してください）。
                       </span>
                     </td>
                   </tr>
@@ -461,9 +476,9 @@ export const DbManagerPanel: React.FC = () => {
             <button
               type="button"
               className="seq-button secondary"
-              onClick={resetPreferred}
+              onClick={() => setPreferred(defaultSelectedDbPaths(options))}
             >
-              おすすめ（ref/ALT/query）に戻す
+              おすすめのDBに戻す
             </button>
             <button
               type="button"
@@ -502,7 +517,7 @@ export const DbManagerPanel: React.FC = () => {
             {chromLoading ? <span className="seq-hint">chr 一覧を取得中...</span> : null}
           </div>
 
-          {!chromLoading && (chromosomes?.length ?? 0) === 0 ? (
+          {activeDb && !chromLoading && (chromosomes?.length ?? 0) === 0 ? (
             <div style={{ marginTop: "0.25rem" }}>
               <span className="seq-hint">
                 chr→entry が推定できないDBは、ref/ALT を参照して best-effort で chr→entry を推定できます（結果はキャッシュされます）。
@@ -523,7 +538,7 @@ export const DbManagerPanel: React.FC = () => {
                     ))}
                   </select>
                 </label>
-                <button type="button" className="seq-button secondary" onClick={() => void buildChromAliases()}>
+                <button type="button" className="seq-button secondary" disabled={buildingAliases} onClick={() => void buildChromAliases()}>
                   染色体（chr→entry）を推定する
                 </button>
               </div>
